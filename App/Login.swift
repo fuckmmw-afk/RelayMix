@@ -49,12 +49,7 @@ final class Login: NSObject, ASWebAuthenticationPresentationContextProviding {
             auth.prefersEphemeralWebBrowserSession = true
             if !auth.start() { continuation.resume(throwing: Failure("Не удалось открыть вход.")) }
         }
-        guard callback.scheme == "relaymix-ios", callback.host == "callback", callback.path.isEmpty,
-              let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems,
-              items.first(where: { $0.name == "state" })?.value == state,
-              let code = items.first(where: { $0.name == "code" })?.value else {
-            throw Failure("Spotify не подтвердил вход.")
-        }
+        let code = try SpotifyCallback.code(from: callback, state: state)
         try await account.login(code: code, verifier: verifier)
     }
 }

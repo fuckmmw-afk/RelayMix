@@ -20,6 +20,50 @@ func query(_ values: [String: String]) -> String {
     }.joined(separator: "&")
 }
 
+enum SpotifyCallback {
+    static func code(from url: URL, state: String) throws -> String {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == "relaymix-ios",
+              parts.host?.lowercased() == "callback",
+              parts.port == nil, parts.user == nil, parts.password == nil,
+              ["", "/"].contains(parts.percentEncodedPath) else {
+            throw Failure("Неверный адрес возврата. Проверьте Redirect URI в Spotify.")
+        }
+        let items = parts.queryItems ?? []
+        let errors = items.filter { $0.name == "error" }
+        let states = items.filter { $0.name == "state" }
+        guard states.count == 1, states.first?.value == state, !state.isEmpty else {
+            if states.isEmpty, !errors.isEmpty {
+                throw Failure("Spotify вернул ошибку без идентификатора сессии. Повторите вход.")
+            }
+            throw Failure(states.isEmpty
+                ? "В ответе Spotify отсутствует state. Повторите вход."
+                : "Ответ Spotify относится к другой сессии. Начните вход заново.")
+        }
+        if let error = errors.first {
+            switch error.value {
+            case "access_denied":
+                throw Failure("Spotify отклонил доступ (access_denied). Повторите вход и разрешите доступ.")
+            case "invalid_scope":
+                throw Failure("Spotify отклонил права приложения (invalid_scope). Проверьте App scopes.")
+            case "invalid_client", "unauthorized_client":
+                throw Failure("Spotify отклонил приложение. Проверьте Client ID и статус приложения.")
+            case "invalid_request":
+                throw Failure("Spotify отклонил запрос (invalid_request). Проверьте Redirect URI.")
+            case "temporarily_unavailable", "server_error":
+                throw Failure("Сервис входа Spotify временно недоступен. Повторите позже.")
+            default:
+                throw Failure("Spotify вернул ошибку авторизации. Повторите вход.")
+            }
+        }
+        let codes = items.filter { $0.name == "code" }
+        guard codes.count == 1, let code = codes.first?.value, !code.isEmpty else {
+            throw Failure("Ответ Spotify не содержит единственного кода авторизации. Повторите вход.")
+        }
+        return code
+    }
+}
+
 @MainActor
 final class Spotify {
     static let root = "https://api.spotify.com/v1/"

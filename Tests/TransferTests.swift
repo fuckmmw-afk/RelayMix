@@ -63,7 +63,39 @@ final class Mock: URLProtocol {
 
 @main
 struct Tests {
+    static func testCallback() throws {
+        func parse(_ address: String) throws -> String {
+            try SpotifyCallback.code(from: URL(string: address)!, state: "session")
+        }
+        for base in ["relaymix-ios://callback", "relaymix-ios://callback/", "RELAYMIX-IOS://CALLBACK/"] {
+            let code = try parse(base + "?state=session&code=abc%2Bdef%3D")
+            precondition(code == "abc+def=")
+        }
+        for invalid in [
+            "relaymix-ios://other?code=a&state=session",
+            "relaymix-ios://callback/path?code=a&state=session",
+            "relaymix-ios://callback?code=a&state=other",
+            "relaymix-ios://callback?code=a",
+            "relaymix-ios://callback?state=session&state=other&code=a",
+            "relaymix-ios://callback?state=session&code=a&code=b",
+            "relaymix-ios://callback?state=session&code=",
+            "relaymix-ios://callback?state=session&code=a&error=access_denied"
+        ] {
+            precondition((try? parse(invalid)) == nil)
+        }
+        for reason in ["access_denied", "invalid_scope", "invalid_request"] {
+            do {
+                _ = try parse("relaymix-ios://callback/?error=\(reason)&state=session")
+                fatalError("Expected Spotify failure")
+            } catch let error as Failure {
+                precondition(error.message.contains(reason))
+            }
+        }
+        print("OAuth callback tests passed")
+    }
+
     @MainActor static func main() async throws {
+        try testCallback()
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Mock.self]
         let session = URLSession(configuration: config)
