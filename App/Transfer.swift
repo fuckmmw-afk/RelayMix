@@ -20,6 +20,8 @@ struct Plan {
     var library = [Category: [String]]()
     var playlists = [JSON]()
     var skipped = 0
+    var importedLists = [String: [String]]()
+    var importedCounts = [Category: Int]()
     var warnings = [String]()
     var total: Int { playlists.count + library.values.reduce(0) { $0 + $1.count } }
 }
@@ -47,36 +49,29 @@ func uri(_ item: JSON, types: [String]) -> String? {
 }
 
 @MainActor
-final class Transfer {
-    let source: Spotify
-    let target: Spotify
-    let defaults: UserDefaults
-    var report = Report()
+protocol LibrarySource: AnyObject {
+    var name: String { get }
+    var key: String { get }
+    func scan(_ selected: Set<Category>, target: Spotify) async -> Plan
+}
 
-    init(_ source: Spotify, _ target: Spotify, defaults: UserDefaults = .standard) throws {
-        guard !source.key.isEmpty, !target.key.isEmpty, source.key != target.key, source.id != target.id,
-              !source.writable, target.writable else { throw Failure("Выберите два разных аккаунта.") }
-        self.source = source
-        self.target = target
-        self.defaults = defaults
-    }
-
-    func scan(_ selected: Set<Category>) async -> Plan {
+extension Spotify: LibrarySource {
+    func scan(_ selected: Set<Category>, target: Spotify) async -> Plan {
         var plan = Plan()
         var lists: [JSON]?
         for kind in Category.allCases where selected.contains(kind) {
-            source.status("Чтение · " + kind.title)
+            status("Чтение · " + kind.title)
             do {
                 if kind == .playlist || kind == .follow {
                     if lists == nil {
-                        lists = try await source.pages("me/playlists?limit=50")
+                        lists = try await pages("me/playlists?limit=50")
                         let count = lists?.filter { ($0["owner"] as? JSON)?["id"] as? String == nil }.count ?? 0
                         plan.skipped += count
                     }
                     var followed = [String]()
                     for row in lists ?? [] {
                         guard let owner = (row["owner"] as? JSON)?["id"] as? String,
-                              (owner == source.id) == (kind == .playlist) else { continue }
+                              (owner == self.id) == (kind == .playlist) else { continue }
                         guard let value = uri(row, types: ["playlist"]), let id = row["id"] as? String,
                               value == "spotify:playlist:" + id else { plan.skipped += 1; continue }
                         if kind == .playlist { plan.playlists.append(row) }
@@ -85,7 +80,7 @@ final class Transfer {
                     if kind == .follow { plan.library[kind] = followed }
                 } else {
                     let path = kind == .artist ? "me/following?type=artist&limit=50" : "me/\(kind.rawValue)s?limit=50"
-                    let rows = try await source.pages(path, artists: kind == .artist)
+                    let rows = try await pages(path, artists: kind == .artist)
                     var seen = Set<String>()
                     let items = rows.compactMap { uri($0[kind.rawValue] as? JSON ?? $0, types: [kind.rawValue]) }
                     plan.skipped += rows.count - items.count
@@ -97,6 +92,29 @@ final class Transfer {
             }
         }
         return plan
+    }
+
+}
+
+@MainActor
+final class Transfer {
+    let source: LibrarySource
+    let target: Spotify
+    let defaults: UserDefaults
+    var report = Report()
+
+    init(_ source: LibrarySource, _ target: Spotify, defaults: UserDefaults = .standard) throws {
+        guard !source.key.isEmpty, !target.key.isEmpty, source.key != target.key, target.writable else { throw Failure("Выберите два разных аккаунта.") }
+        if let spotify = source as? Spotify, spotify.writable || spotify.id == target.id {
+            throw Failure("Выберите два разных аккаунта.")
+        }
+        self.source = source
+        self.target = target
+        self.defaults = defaults
+    }
+
+    func scan(_ selected: Set<Category>) async -> Plan {
+        await source.scan(selected, target: target)
     }
 
     private func save(_ items: [String]) async throws {
@@ -131,11 +149,18 @@ final class Transfer {
         }
     }
 
-    private func copy(_ playlist: JSON, name: String) async throws {
+    private func copy(_ playlist: JSON, name: String, plan: Plan) async throws {
         guard let id = playlist["id"] as? String else { throw Failure("Нет ID плейлиста.") }
-        let rows = try await contents(source, id)
-        let tracks = rows.compactMap { $0 }
-        report.skipped += rows.count - tracks.count
+        let tracks: [String]
+        if let spotify = source as? Spotify {
+            let rows = try await contents(spotify, id)
+            tracks = rows.compactMap { $0 }
+            report.skipped += rows.count - tracks.count
+        } else if let matched = plan.importedLists[id] {
+            tracks = matched
+        } else {
+            throw Failure("Повторите проверку плейлиста.")
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         let link = String(decoding: try encoder.encode([source.key, target.key, id]), as: UTF8.self)
@@ -189,7 +214,7 @@ final class Transfer {
             for (index, playlist) in plan.playlists.enumerated() {
                 current = playlist["name"] as? String ?? "Плейлист"
                 target.status("\(index + 1) / \(plan.playlists.count) · \(current)")
-                do { try await copy(playlist, name: current) }
+                do { try await copy(playlist, name: current, plan: plan) }
                 catch let error as Failure where [400, 403, 404, 409].contains(error.code) {
                     report.warnings.append(current + " · " + error.message)
                 }

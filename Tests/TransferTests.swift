@@ -1,6 +1,27 @@
 import Foundation
 
 final class Mock: URLProtocol {
+    static var searches = 0
+
+    private func yandexResponse(_ url: URL) -> JSON {
+        precondition(request.value(forHTTPHeaderField: "Authorization") == "OAuth demo")
+        let track: JSON = ["id": 10, "title": "Сон", "artists": [["name": "Тест"]], "durationMs": 180000]
+        let ref: JSON = ["id": "10"]
+        switch url.path {
+        case "/account/status": return ["account": ["uid": 12, "displayName": "Demo"] as JSON]
+        case "/users/12/likes/tracks": return ["library": ["tracks": [ref, ["id": "11"]]]]
+        case "/tracks":
+            precondition(request.httpMethod == "POST")
+            return ["tracks": [track, ["id": 11, "title": "Нет", "artists": [["name": "Тест"]]] as JSON]]
+        case "/users/12/likes/albums": return ["rows": [["album": ["title": "Сон", "artists": [["name": "Тест"]]] as JSON]]]
+        case "/users/12/likes/artists": return ["rows": [["artist": ["name": "Тест"]]]]
+        case "/users/12/playlists/list": return ["rows": [["kind": 7, "title": "Список"] as JSON]]
+        case "/users/12/likes/playlists": return ["rows": [["playlist": ["kind": 7, "owner": ["uid": 15]] as JSON]]]
+        case "/users/12/playlists/7", "/users/15/playlists/7":
+            return ["tracks": [["track": track], ["track": track]], "trackCount": 2]
+        default: fatalError(url.path)
+        }
+    }
     static var tracks = [String]()
     static var writes = 0
     static var created = 0
@@ -16,6 +37,20 @@ final class Mock: URLProtocol {
         if user == "source" { precondition(request.httpMethod == "GET") }
         var result: Any = JSON()
         switch url.path {
+        case _ where url.host == "api.music.yandex.net":
+            let page = yandexResponse(url)
+            let payload: Any = page["rows"] ?? (url.path == "/tracks" ? page["tracks"]! : page)
+            result = ["result": payload]
+        case "/v1/search":
+            precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer target")
+            Mock.searches += 1
+            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+            let kind = params.first { $0.name == "type" }!.value!
+            let name = kind == "artist" ? "Тест" : "Сон"
+            let candidate: JSON = ["name": name, "artists": [["name": "Тест"]],
+                                   "uri": "spotify:\(kind):ok", "duration_ms": 180001]
+            let wrong: JSON = ["name": "Сон", "artists": [["name": "Другой"]], "uri": "spotify:track:wrong"]
+            result = [kind + "s": ["items": [wrong, candidate]]]
         case "/api/token":
             Mock.writes += 1
             result = ["access_token": Mock.writes == 1 ? "source" : "target"]
@@ -135,5 +170,22 @@ struct Tests {
         let fourth = await engine.run(plan)
         precondition(!fourth.warnings.isEmpty && Mock.tracks.count == 107)
         print("Transfer tests passed")
+        let yandex = Yandex(token: "demo", session: session)
+        try await yandex.login()
+        let importer = try Transfer(yandex, b, defaults: store)
+        let preview = await importer.scan(Set(Category.allCases))
+        precondition(preview.library[.track] == ["spotify:track:ok"])
+        precondition(preview.library[.artist] == ["spotify:artist:ok"])
+        precondition(preview.library[.album] == ["spotify:album:ok"])
+        precondition(preview.skipped == 1 && preview.playlists.count == 2)
+        precondition(preview.importedLists["12:7"] == ["spotify:track:ok", "spotify:track:ok"])
+        precondition(preview.importedLists["15:7"]?.count == 2 && Mock.searches == 4)
+        precondition(Mock.created == 1 && Mock.writes == 3)
+        Mock.tracks = []
+        let imported = await importer.run(preview)
+        precondition(imported.created == 2 && imported.appended == 4 && imported.existing == 3)
+        precondition(Mock.tracks == Array(repeating: "spotify:track:ok", count: 4))
+        print("Yandex import tests passed")
+
     }
 }

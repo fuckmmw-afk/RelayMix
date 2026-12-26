@@ -15,7 +15,7 @@ jobs:
         run: bash build.sh
       - name: Test library transfer
         run: |
-          swiftc -parse-as-library App/Spotify.swift App/Transfer.swift Tests/TransferTests.swift -o build/tests
+          swiftc -parse-as-library App/Spotify.swift App/Transfer.swift App/Yandex.swift Tests/TransferTests.swift -o build/tests
           build/tests
       - uses: actions/upload-artifact@v4
         with:

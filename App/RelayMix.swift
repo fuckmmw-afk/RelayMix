@@ -12,7 +12,9 @@ struct RelayMix: App {
 @MainActor
 final class LibraryModel: ObservableObject {
     @Published var client = ""
-    @Published var source: Spotify?
+    @Published var source: LibrarySource?
+    @Published var useYandex = false
+    @Published var yandexToken = ""
     @Published var target: Spotify?
     @Published var selected = Set(Category.allCases)
     @Published var status = ""
@@ -37,8 +39,29 @@ final class LibraryModel: ObservableObject {
         resetPreview()
         source = nil
         target = nil
+        yandexToken = ""
         client = ""
         expanded = true
+    }
+
+    func switchSource(_ value: Bool) {
+        resetPreview()
+        source = nil
+        yandexToken = ""
+        useYandex = value
+    }
+
+    func connectYandex() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        resetPreview()
+        let account = Yandex(token: yandexToken)
+        do {
+            try await account.login()
+            source = account
+            yandexToken = ""
+        } catch { status = error.localizedDescription }
     }
 
     func connect(_ writable: Bool) async {
@@ -49,7 +72,7 @@ final class LibraryModel: ObservableObject {
         let account = Spotify(client: clientID, writable: writable) { [weak self] in self?.status = $0 }
         do {
             try await login.connect(account)
-            if let other = writable ? source : target, other.key == account.key || other.id == account.id {
+            if let other = writable ? (source as? Spotify) : target, other.key == account.key || other.id == account.id {
                 throw Failure("Войдите в другой аккаунт Spotify.")
             }
             if writable { target = account } else { source = account }
@@ -96,6 +119,12 @@ struct LibraryView: View {
     var body: some View {
         NavigationView {
             List {
+                Section("Источник медиатеки") {
+                    Picker("Сервис", selection: Binding(get: { model.useYandex }, set: model.switchSource)) {
+                        Text("Spotify").tag(false)
+                        Text("Яндекс Музыка").tag(true)
+                    }.pickerStyle(.segmented)
+                }
                 Section {
                     DisclosureGroup("Подключение Spotify", isExpanded: $model.expanded) {
                         Link("Spotify Developer Dashboard", destination: URL(string: "https://developer.spotify.com/dashboard")!)
@@ -104,11 +133,11 @@ struct LibraryView: View {
                         Text(Spotify.redirect).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                         TextField("Client ID", text: $model.client)
                             .textInputAutocapitalization(.never).disableAutocorrection(true)
-                            .disabled(model.source != nil || model.target != nil)
+                            .disabled(model.source is Spotify || model.target != nil)
                     }
                 }
                 Section("Аккаунты") {
-                    accountRow(false)
+                    if model.useYandex { yandexRow } else { accountRow(false) }
                     accountRow(true)
                 }
                 Section {
@@ -121,7 +150,7 @@ struct LibraryView: View {
                                 Text(kind.title)
                                 Spacer()
                                 if let plan = model.plan, model.selected.contains(kind) {
-                                    let count = kind == .playlist ? plan.playlists.count : plan.library[kind]?.count
+                                    let count = model.useYandex ? (plan.importedCounts[kind] ?? plan.library[kind]?.count) : (kind == .playlist ? plan.playlists.count : plan.library[kind]?.count)
                                     Text(count.map { String($0) } ?? "—").foregroundColor(.mint)
                                 }
                             }
@@ -130,7 +159,7 @@ struct LibraryView: View {
                 } header: {
                     Text("Что скопировать")
                 } footer: {
-                    Text("Свои плейлисты станут приватными копиями. Чужие сохранятся как подписки. При переносе держите приложение открытым.")
+                    Text(model.useYandex ? "Свои и сохранённые плейлисты станут приватными копиями. Числа показывают найденные совпадения. Оставьте приложение открытым." : "Свои плейлисты станут приватными копиями. Чужие сохранятся как подписки. При переносе держите приложение открытым.")
                 }
                 if let report = model.report {
                     Section(report.warnings.isEmpty && report.skipped == 0 ? "Готово" : "Отчёт о переносе") {
@@ -154,18 +183,44 @@ struct LibraryView: View {
                 Button("Начать перенос") { Task { await model.proceed() } }
                 Button("Отмена", role: .cancel) {}
             } message: {
-                Text(direction + "\nОбъектов в источнике · \(model.plan?.total ?? 0)")
+                Text(direction + "\nОбъектов к переносу · \(model.plan?.total ?? 0)")
             }
         }.navigationViewStyle(.stack)
     }
 
+    @ViewBuilder private var yandexRow: some View {
+        if let source = model.source as? Yandex {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text("Откуда · Яндекс Музыка").font(.caption).foregroundColor(.secondary)
+                    Text(source.name).font(.headline)
+                    Text(source.uid).font(.caption2).foregroundColor(.secondary)
+                }
+                Spacer()
+                Button("Сменить") { model.switchSource(true) }.buttonStyle(.bordered)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Яндекс Музыка").font(.headline)
+                SecureField("Личный OAuth-токен", text: $model.yandexToken)
+                    .textInputAutocapitalization(.never).disableAutocorrection(true)
+                    .textFieldStyle(.roundedBorder)
+                Text("Токен хранится в памяти до выхода и отправляется только Яндекс Музыке. Пароль здесь не нужен.")
+                    .font(.caption).foregroundColor(.secondary)
+                Link("Как получить токен", destination: URL(string: "https://github.com/MarshalX/yandex-music-api/blob/main/docs/source/token.md")!)
+                Button("Подключить Яндекс Музыку") { Task { await model.connectYandex() } }
+                    .buttonStyle(.bordered).disabled(model.yandexToken.isEmpty)
+            }.buttonStyle(.borderless)
+        }
+    }
+
     private func accountRow(_ writable: Bool) -> some View {
-        let account = writable ? model.target : model.source
+        let account = writable ? model.target : (model.source as? Spotify)
         return HStack {
             Image(systemName: writable ? "arrow.down.circle.fill" : "arrow.up.circle.fill")
                 .font(.title2).foregroundColor(.mint)
             VStack(alignment: .leading) {
-                Text(writable ? "Куда" : "Откуда").font(.caption).foregroundColor(.secondary)
+                Text(writable ? "Куда · Spotify" : "Откуда · Spotify").font(.caption).foregroundColor(.secondary)
                 Text(account?.name ?? (writable ? "Получатель" : "Источник")).font(.headline)
                 if let id = account?.id { Text(id).font(.caption2).foregroundColor(.secondary) }
             }
