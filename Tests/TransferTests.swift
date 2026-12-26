@@ -1,0 +1,88 @@
+import Foundation
+
+final class Mock: URLProtocol {
+    static var tracks = [String]()
+    static var writes = 0
+    static var created = 0
+    static var disconnect = true
+    static let source = (0..<107).map { "spotify:track:\($0 % 100)" }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        let user = request.value(forHTTPHeaderField: "Authorization") == "Bearer source" ? "source" : "target"
+        let post = request.httpMethod == "POST"
+        if user == "source" { precondition(request.httpMethod == "GET") }
+        var result: Any = JSON()
+        switch url.path {
+        case "/api/token":
+            Mock.writes += 1
+            result = ["access_token": Mock.writes == 1 ? "source" : "target"]
+        case "/v1/me": result = ["id": user]
+        case "/v1/me/playlists" where post:
+            Mock.created += 1
+            result = ["id": "copy"]
+        case "/v1/me/playlists":
+            let row: JSON = ["owner": ["id": "source"], "id": "p", "uri": "spotify:playlist:p", "name": "P"]
+            result = ["items": [row]]
+        case "/v1/me/tracks":
+            result = ["items": [["track": ["uri": "spotify:track:1"]]]]
+        case "/v1/me/library/contains": result = [Mock.writes > 2]
+        case "/v1/me/library":
+            precondition(request.httpMethod == "PUT")
+            Mock.writes += 1
+        case "/v1/playlists/p/items":
+            result = ["items": Mock.source.map { ["item": ["uri": $0]] }]
+        case "/v1/playlists/copy/items" where post:
+            let stream = request.httpBodyStream
+            stream?.open()
+            var data = request.httpBody ?? Data()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while let n = stream?.read(&buffer, maxLength: 4096), n > 0 { data.append(contentsOf: buffer.prefix(n)) }
+            stream?.close()
+            let body = try! JSONSerialization.jsonObject(with: data) as! JSON
+            let batch = body["uris"] as! [String]
+            precondition(batch.count <= 100)
+            Mock.tracks += batch
+            if Mock.disconnect {
+                Mock.disconnect = false
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                return
+            }
+        case "/v1/playlists/copy/items":
+            result = ["items": Mock.tracks.map { ["item": ["uri": $0]] }]
+        default: fatalError(url.path)
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: result))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@main
+struct Tests {
+    @MainActor static func main() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Mock.self]
+        let session = URLSession(configuration: config)
+        let a = Spotify(client: "test", writable: false, session: session) { _ in }
+        let b = Spotify(client: "test", writable: true, session: session) { _ in }
+        for account in [a, b] { try await account.login(code: "test", verifier: "test") }
+        let store = UserDefaults(suiteName: UUID().uuidString)!
+        let engine = try Transfer(a, b, defaults: store)
+        let plan = await engine.scan([.playlist, .track])
+        precondition(plan.total == 2 && Mock.writes == 2)
+        let first = await engine.run(plan)
+        precondition(!first.warnings.isEmpty && Mock.tracks.count == 100)
+        let second = try await Transfer(a, b, defaults: store).run(plan)
+        precondition(second.appended == 7 && Mock.tracks == Mock.source && Mock.created == 1)
+        let third = await engine.run(plan)
+        precondition(third.appended == 0 && third.existing == 1 && Mock.writes == 3)
+        Mock.tracks[0] = "spotify:track:other"
+        let fourth = await engine.run(plan)
+        precondition(!fourth.warnings.isEmpty && Mock.tracks.count == 107)
+        print("Transfer tests passed")
+    }
+}

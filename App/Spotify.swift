@@ -1,0 +1,134 @@
+import Foundation
+
+typealias JSON = [String: Any]
+typealias ProgressText = (String) -> Void
+
+struct Failure: LocalizedError {
+    let message: String
+    let code: Int
+    init(_ message: String, _ code: Int = 0) {
+        self.message = message
+        self.code = code
+    }
+    var errorDescription: String? { message }
+}
+
+func query(_ values: [String: String]) -> String {
+    let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+    return values.map { key, value in
+        key + "=" + (value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")
+    }.joined(separator: "&")
+}
+
+@MainActor
+final class Spotify {
+    static let root = "https://api.spotify.com/v1/"
+    static let redirect = "relaymix-ios://callback"
+    let client: String
+    let writable: Bool
+    let status: ProgressText
+    let session: URLSession
+    private var access = ""
+    private var refresh = ""
+    private(set) var id = ""
+    private(set) var key = ""
+    private(set) var name = ""
+
+    init(client: String, writable: Bool, session: URLSession = URLSession(configuration: .ephemeral),
+         status: @escaping ProgressText) {
+        self.client = client
+        self.writable = writable
+        self.session = session
+        self.status = status
+    }
+
+    private func token(_ fields: [String: String]) async throws {
+        var request = URLRequest(url: URL(string: "https://accounts.spotify.com/api/token")!)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data(query(fields.merging(["client_id": client]) { $1 }).utf8)
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try JSONSerialization.jsonObject(with: data) as? JSON,
+              let value = json["access_token"] as? String else {
+            throw Failure("Проверьте Client ID и Redirect URI и войдите заново.", 401)
+        }
+        access = value
+        refresh = json["refresh_token"] as? String ?? refresh
+    }
+
+    func login(code: String, verifier: String) async throws {
+        try await token(["grant_type": "authorization_code", "code": code,
+                         "code_verifier": verifier, "redirect_uri": Self.redirect])
+        guard let me = try await request("me") as? JSON, let user = me["id"] as? String else {
+            throw Failure("Spotify не вернул профиль.")
+        }
+        id = user
+        key = me["account_id"] as? String ?? user
+        name = me["display_name"] as? String ?? user
+    }
+
+    @discardableResult
+    func request(_ path: String, _ method: String = "GET", _ body: JSON? = nil) async throws -> Any {
+        guard method == "GET" || writable else { throw Failure("Источник доступен только для чтения.") }
+        let address = path.hasPrefix(Self.root) ? path : Self.root + path
+        guard let url = URL(string: address), url.host == "api.spotify.com" else {
+            throw Failure("Некорректный адрес Spotify.")
+        }
+        var refreshed = false
+        var retries = 0
+        while true {
+            try Task.checkCancellation()
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.httpMethod = method
+            request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
+            if let body = body {
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            }
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw Failure("Сбой связи со Spotify.") }
+            let code = http.statusCode
+            if (200..<300).contains(code) {
+                if data.isEmpty { return JSON() }
+                return try JSONSerialization.jsonObject(with: data)
+            }
+            if code == 401 && !refresh.isEmpty && !refreshed {
+                refreshed = true
+                try await token(["grant_type": "refresh_token", "refresh_token": refresh])
+                continue
+            }
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? JSON
+            let detail = json?["error"] as? JSON
+            let delay = max(1, Int(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 5)
+            if code == 429 && detail?["reason"] == nil && json?["reason"] == nil && retries < 4 && delay <= 90 {
+                retries += 1
+                status("Лимит Spotify. Пауза \(delay) с")
+                try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
+                continue
+            }
+            let hints = [401: "Войдите заново", 403: "Проверьте доступ в User Management", 429: "Повторите позже"]
+            let message = hints[code] ?? (detail?["message"] as? String) ?? "Запрос отклонён"
+            throw Failure("Spotify \(code) · \(message)", code)
+        }
+    }
+
+    func pages(_ path: String, artists: Bool = false) async throws -> [JSON] {
+        var next: String? = path
+        var seen = Set<String>()
+        var result = [JSON]()
+        while let address = next {
+            guard seen.insert(address).inserted else { throw Failure("Повтор страницы Spotify.") }
+            let data = try await request(address) as? JSON
+            let page = artists ? data?["artists"] as? JSON : data
+            guard let items = page?["items"] as? [Any] else { throw Failure("Ошибка чтения медиатеки.") }
+            result += items.map { $0 as? JSON ?? [:] }
+            next = page?["next"] as? String
+            if let next = next {
+                guard next.hasPrefix(Self.root) else { throw Failure("Некорректная ссылка Spotify.") }
+                status("Прочитано объектов · \(result.count)")
+            }
+        }
+        return result
+    }
+}

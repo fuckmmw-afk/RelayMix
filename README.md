@@ -1,6 +1,6 @@
-# RelayMix 1.0 для iPhone
+# RelayMix 2.0 для iPhone
 
-Приложение копирует доступные через Spotify Web API данные между двумя вашими аккаунтами. Нужны iOS 15 или новее и интернет. IPA собран для arm64 и требует вашей подписи. Проверены упаковка, архитектура и сценарии на имитации API. Установка на iPhone и работа с реальным Spotify не проверялись.
+Приложение копирует доступные через Spotify Web API данные между двумя вашими аккаунтами. Нужны iOS 15 или новее и интернет. IPA собран для arm64 и требует вашей подписи. Интерфейс написан на SwiftUI. [Скачать IPA](https://github.com/fuckmmw-afk/RelayMix/releases/latest/download/RelayMix.ipa). Установка на iPhone и работа с реальным Spotify не проверялись.
 
 ## Как установить и подключить
 
@@ -27,11 +27,11 @@
 
 ## Сборка и тесты
 
-В этой сборке использованы Clang 18, ld64.lld-18, заголовки и библиотеки интерфейса iPhoneOS16.5.sdk из theos/sdks, Python 3 и Pillow. SDK в архив не входит. Для сборки укажите путь к SDK в SDKROOT и выполните `python3 build.py`. Для тестов нужны Node.js 22 и jsdom 26.
+GitHub Actions собирает приложение при отправке изменений в main и по ручному запуску RelayMix iOS. На macOS с Xcode выполните `bash build.sh`. Скрипт создаёт RelayMix.ipa для arm64. Тесты запускаются на macOS с имитацией ответов Spotify.
 
 ```sh
-npm install --no-save jsdom@26
-node --test test.js interface.test.js
+swiftc -parse-as-library App/Spotify.swift App/Transfer.swift Tests/TransferTests.swift -o build/tests
+build/tests
 ```
 
 [Тарифы API](https://developer.spotify.com/documentation/web-api/concepts/access-tiers) · [Управление доступом](https://developer.spotify.com/documentation/web-api/concepts/user-management) · [Библиотека](https://developer.spotify.com/documentation/web-api/reference/save-library-items) · [Перенаправление](https://developer.spotify.com/documentation/web-api/concepts/redirect_uri)
