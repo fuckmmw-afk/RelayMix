@@ -63,6 +63,24 @@ final class Mock: URLProtocol {
 
 @main
 struct Tests {
+    static func testDenials() {
+        let cases = [
+            ("Check settings on https://developer.spotify.com/dashboard, the user may not be registered.", "User Management"),
+            (#"{"error":{"status":403,"message":"Insufficient client scope"}}"#, "разрешений"),
+            (#"{"error":{"reason":"PREMIUM_REQUIRED"}}"#, "Premium"),
+            (#"{"error":{"message":"Access restricted"}}"#, "Access restricted"),
+            ("<html>private</html>", "без пояснения"),
+            ("Bearer secret", "без пояснения")
+        ]
+        for (body, expected) in cases {
+            let error = SpotifyDenial(data: Data(body.utf8), challenge: nil).failure(profile: true)
+            precondition(error.code == 403 && error.message.contains(expected) && error.message.contains("/me"))
+        }
+        let header = SpotifyDenial(data: Data(), challenge: "Bearer error=insufficient_scope")
+        precondition(header.failure(profile: false).message.contains("разрешений"))
+        print("403 tests passed")
+    }
+
     static func testCallback() throws {
         func parse(_ address: String) throws -> String {
             try SpotifyCallback.code(from: URL(string: address)!, state: "session")
@@ -95,6 +113,7 @@ struct Tests {
     }
 
     @MainActor static func main() async throws {
+        testDenials()
         try testCallback()
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Mock.self]

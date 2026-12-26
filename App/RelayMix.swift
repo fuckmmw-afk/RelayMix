@@ -16,6 +16,7 @@ final class LibraryModel: ObservableObject {
     @Published var target: Spotify?
     @Published var selected = Set(Category.allCases)
     @Published var status = ""
+    @Published var profileDenied = false
     @Published var busy = false
     @Published var plan: Plan?
     @Published var report: Report?
@@ -26,6 +27,7 @@ final class LibraryModel: ObservableObject {
     var valid: Bool { clientID.count == 32 && clientID.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } }
 
     func resetPreview() {
+        profileDenied = false
         plan = nil
         report = nil
         status = ""
@@ -53,7 +55,10 @@ final class LibraryModel: ObservableObject {
             if writable { target = account } else { source = account }
             expanded = false
             status = ""
-        } catch { status = error.localizedDescription }
+        } catch {
+            profileDenied = (error as? Failure)?.code == 403
+            status = error.localizedDescription
+        }
     }
 
     func proceed() async {
@@ -94,7 +99,7 @@ struct LibraryView: View {
                 Section {
                     DisclosureGroup("Подключение Spotify", isExpanded: $model.expanded) {
                         Link("Spotify Developer Dashboard", destination: URL(string: "https://developer.spotify.com/dashboard")!)
-                        Text("Создайте приложение Web API, добавьте оба профиля в User Management и укажите Redirect URI.")
+                        Text("Владельцу приложения нужен Premium. В User Management добавьте каждый другой аккаунт по точному адресу почты Spotify. Укажите Redirect URI.")
                             .font(.subheadline)
                         Text(Spotify.redirect).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                         TextField("Client ID", text: $model.client)
@@ -174,7 +179,14 @@ struct LibraryView: View {
     private var controls: some View {
         VStack(spacing: 10) {
             if model.busy { ProgressView() }
-            if !model.status.isEmpty { Text(model.status).font(.subheadline) }
+            if !model.status.isEmpty { Text(model.status).font(.subheadline).textSelection(.enabled) }
+            if model.profileDenied {
+                HStack {
+                    Link("Профиль Spotify", destination: URL(string: "https://www.spotify.com/account/profile/")!)
+                    Spacer()
+                    Link("Dashboard", destination: URL(string: "https://developer.spotify.com/dashboard")!)
+                }.font(.subheadline)
+            }
             if ready {
                 Text(direction).font(.headline)
                 if model.plan?.warnings.isEmpty == false { Text("Доступна часть данных").foregroundColor(.orange) }

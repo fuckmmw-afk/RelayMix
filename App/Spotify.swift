@@ -20,6 +20,48 @@ func query(_ values: [String: String]) -> String {
     }.joined(separator: "&")
 }
 
+enum SpotifyDenial {
+    case registration, scope, premium, other(String)
+
+    init(data: Data, challenge: String?) {
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? JSON
+        let detail = json?["error"] as? JSON
+        let message = (detail?["message"] as? String) ?? (json?["message"] as? String)
+        let reason = (detail?["reason"] as? String) ?? (json?["reason"] as? String)
+        let text = json == nil ? String(decoding: data.prefix(2048), as: UTF8.self) : ""
+        let fields = [message, reason, json?["error"] as? String, challenge, text]
+        let value = fields.compactMap { $0 }.joined(separator: " ").lowercased()
+        if value.contains("user may not be registered") || value.contains("allowlist") || value.contains("not registered") {
+            self = .registration
+        } else if value.contains("insufficient_scope") || value.contains("insufficient client scope") || value.contains("insufficient scope") {
+            self = .scope
+        } else if value.contains("premium") {
+            self = .premium
+        } else {
+            let raw = (message ?? reason ?? text).trimmingCharacters(in: .whitespacesAndNewlines)
+            let safe = raw.range(of: #"^[a-zA-Z0-9 .,()_:'/-]{1,140}$"#, options: .regularExpression) != nil
+                && raw.range(of: #"(?i)bearer|token|[a-z0-9_-]{24,}"#, options: .regularExpression) == nil
+            self = .other(safe ? raw : "")
+        }
+    }
+
+    func failure(profile: Bool) -> Failure {
+        let prefix = profile ? "Spotify 403 · Профиль (/me). " : "Spotify 403 · "
+        let message: String
+        switch self {
+        case .registration:
+            message = "Spotify не подтвердил доступ аккаунта. Сверьте почту профиля с User Management для этого Client ID."
+        case .premium:
+            message = profile ? "Spotify требует Premium. Проверьте подписку владельца приложения в Dashboard." : "Spotify требует Premium для этой операции."
+        case .scope:
+            message = "Недостаточно разрешений. Войдите заново и подтвердите запрошенный доступ."
+        case .other(let detail):
+            message = detail.isEmpty ? "Сервер отклонил запрос без пояснения." : detail
+        }
+        return Failure(prefix + message, 403)
+    }
+}
+
 enum SpotifyCallback {
     static func code(from url: URL, state: String) throws -> String {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -151,7 +193,11 @@ final class Spotify {
                 try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
                 continue
             }
-            let hints = [401: "Войдите заново", 403: "Проверьте доступ в User Management", 429: "Повторите позже"]
+            if code == 403 {
+                let denial = SpotifyDenial(data: data, challenge: http.value(forHTTPHeaderField: "WWW-Authenticate"))
+                throw denial.failure(profile: path == "me")
+            }
+            let hints = [401: "Войдите заново", 429: "Повторите позже"]
             let message = hints[code] ?? (detail?["message"] as? String) ?? "Запрос отклонён"
             throw Failure("Spotify \(code) · \(message)", code)
         }
