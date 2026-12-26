@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>RelayMix</title>
+<style>
+*{box-sizing:border-box}html{background:#0d1016;color:#f5f6fc;font:16px -apple-system,BlinkMacSystemFont,sans-serif;color-scheme:dark}
+body{margin:auto;max-width:560px;padding:calc(env(safe-area-inset-top) + 22px) 18px calc(env(safe-area-inset-bottom) + 28px);background:radial-gradient(ellipse at 95% 0,#223847,transparent 380px)}
+header,.row,label,section div{display:flex;align-items:center;gap:12px}
+header{font-weight:750;letter-spacing:-.4px;font-size:19px}
+header span{flex:1}
+svg{width:36px;height:36px}
+h1{font-size:32px;line-height:1.04;letter-spacing:-1.1px;margin:32px 0 12px}
+h2{font-size:19px;letter-spacing:-.45px;margin:26px 0 12px}
+p,small,summary{font-size:14px;line-height:1.45;color:#b1bbca}
+p{margin:8px 0 16px}
+section,details{border-radius:20px;background:#1a1f29;border:1px solid #2b323e;padding:0 16px}
+details{margin:20px 0 12px;padding:14px 16px}
+summary{font-weight:600;color:#89e5d2}
+input,button{font:inherit;border:0;border-radius:12px}
+button{color:#8ee9d6;background:#243c40;padding:11px 13px;font-size:14px;font-weight:650}
+button:disabled{opacity:.48}button:active{filter:brightness(.85)}
+header button{background:transparent;color:#bec8d5;padding-right:0}
+#client{display:block;width:100%;margin-top:9px;padding:13px;color:white;background:#0e1219}
+section div{padding:16px 0}section div+div,label+label{border-top:1px solid #303642}
+section span{flex:1;min-width:0;overflow-wrap:anywhere}
+small{display:block;font-size:12px}
+b{font-size:14px;color:#8cebd7}i{font-style:normal;text-align:center;line-height:32px;width:32px;border-radius:50%;font-weight:700;background:#2c3548;color:#adbcfa}
+label{min-height:49px;font-size:15px}input[type=checkbox]{appearance:none;width:38px;height:23px;background:#535965;border-radius:14px;margin:0;padding:3px}
+input:checked{background:#79e3c9}input[type=checkbox]:before{display:block;content:'';height:17px;width:17px;border-radius:50%;background:white}
+input:checked:before{transform:translateX(15px);background:#10241f}
+#action{width:100%;padding:16px;background:#81ecd1;color:#0b2420;font-size:17px;border-radius:16px}
+#status,#results{white-space:pre-line;overflow-wrap:anywhere;margin:12px 0;line-height:1.5}
+#status{color:#94e6d6}#results{font-size:14px;color:#ffd9ac;max-height:300px;overflow:auto}
+code{user-select:all;-webkit-user-select:all;color:#9bead9}
+</style></head>
+<body>
+<header><svg viewBox="0 0 40 40"><rect width="40" height="40" rx="12" fill="#81ecd1"/><path d="M8 16v8m6-14v20m6-17v14m6-18v22m6-15v8" stroke="#132923" stroke-width="3.5" stroke-linecap="round"/></svg><span>RelayMix</span><button id="reset">Выйти</button></header>
+<h1>Перенос медиатеки</h1>
+<p>Добавьте музыку в другой аккаунт Spotify. Всё в исходном профиле останется на месте.</p>
+<details open id="setup"><summary>Подключение Spotify API</summary>
+<p>Создайте приложение Web API в Spotify Developer Dashboard. Укажите Redirect URI<br><code>relaymix-ios://callback</code></p>
+<p>Разрешите доступ обоим профилям в User Management. Вставьте только Client ID.</p>
+<input id="client" aria-label="Client ID" placeholder="Client ID" autocorrect="off" autocapitalize="off" spellcheck="false"></details>
+<section>
+<div><i>1</i><span><small>Откуда · только чтение</small><strong id="from">Источник</strong></span><button id="a">Войти</button></div>
+<div><i>2</i><span><small>Куда · добавление</small><strong id="to">Получатель</strong></span><button id="b">Войти</button></div>
+</section>
+<h2>Что скопировать</h2>
+<section id="choices"></section>
+<p>Свои плейлисты станут приватными копиями. Чужие сохранятся как подписки. Локальные файлы пропускаются.</p>
+<div id="status" role="status"></div>
+<div id="results"></div>
+<button id="action" disabled>Проверить медиатеку</button>
+<p>Во время переноса оставьте приложение открытым. При повторном запуске войдите в те же аккаунты.</p>
+<script src="transfer.js"></script><script src="ui.js"></script>
+</body></html>
